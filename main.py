@@ -1,6 +1,7 @@
+import sys
 import asyncio
 import time
-from crawler.client import AsyncCrawler 
+from crawler.client import AsyncCrawler
 
 
 async def measure(label: str, coro):
@@ -11,8 +12,7 @@ async def measure(label: str, coro):
     return result
 
 
-async def main():
-    crawler = AsyncCrawler(max_concurrent=5, timeout=15)
+async def demo_day1():
     urls = [
         "https://example.com",
         "https://python.org",
@@ -24,13 +24,41 @@ async def main():
         "https://httpbin.org/status/500",
         "https://nonexistent.url.xyz",
     ]
-    results = await measure("Последовательно", crawler.fetch_urls_sequential(urls))
-    results = await measure("Параллельно", crawler.fetch_urls(urls))
-    await crawler.close()
+    async with AsyncCrawler(max_concurrent=5, timeout=20) as crawler:
+        await measure("Последовательно", crawler.fetch_urls_sequential(urls))
+        await measure("Параллельно", crawler.fetch_urls(urls))
+
+
+async def demo_day2():
+    urls = [
+        "https://example.com",
+        "https://python.org",
+    ]
+    async with AsyncCrawler(max_concurrent=5, timeout=15) as crawler:
+        for url in urls:
+            result = await crawler.fetch_and_parse(url)
+            print(f"\nURL: {url}")
+            print(f"Title: {result['metadata']['title']}")
+            print(f"Ссылок: {len(result['links'])}")
+            print(f"Длина текста: {len(result['text'])}")
+            print(f"Изображений: {len(result['images'])}")
+            print(f"Заголовков: {len(result['headings'])}")
+            print(f"Таблиц: {len(result['tables'])}")
+            print(f"Первые 3 ссылки: {result['links'][:3]}")
+            print(f"Первые 3 заголовка: {result['headings'][:3]}")
+
+
+async def main():
+    day = sys.argv[1] if len(sys.argv) > 1 else "2"
+    
+    if day == "1":
+        await demo_day1()
+    elif day == "2":
+        await demo_day2()
+    else:
+        print(f"День {day} не найден")
 
 
 if __name__ == "__main__":
     asyncio.set_event_loop_policy(asyncio.WindowsSelectorEventLoopPolicy())
     asyncio.run(main())
-
-
