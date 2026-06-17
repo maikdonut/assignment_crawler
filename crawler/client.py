@@ -1,7 +1,12 @@
 import aiohttp
 import asyncio
 import logging
+import time
+from urllib.parse import urlparse
+from aiohttp.web_fileresponse import NOSENDFILE
 from crawler.parser import HTMLParser
+from crawler.queue import CrawlerQueue
+from crawler.semaphore import SemaphoreManager
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
@@ -11,7 +16,12 @@ class AsyncCrawler:
     def __init__(self, max_concurrent: int = 10, timeout: int = 5):
         self.session = None
         self.max_concurrent = max_concurrent
-        self.semaphore = asyncio.Semaphore(max_concurrent)
+        self.visited_urls = set()
+        self.failed_urls = {}
+        self.processed_urls = {}
+        self.url_depths = {}
+        self.queue = CrawlerQueue()
+        self.semaphore = SemaphoreManager(max_concurrent)
         self.timeout = aiohttp.ClientTimeout(total=timeout)
         self.parser = HTMLParser()
 
@@ -23,7 +33,7 @@ class AsyncCrawler:
         await self.session.close()
 
     async def fetch_url(self, url: str) -> str | None:
-        async with self.semaphore:
+        async with self.semaphore.acquire(url):
             try:
                 logger.info(f"Обработка url: {url}")
                 async with self.session.get(url) as response:
@@ -56,6 +66,58 @@ class AsyncCrawler:
             results[url] = result
         return results
 
-    async def fetch_and_parse(self, url: str) -> dict:
+    async def fetch_and_parse(self, url: str) -> dict | None:
         html = await self.fetch_url(url)
+        if html is None:
+            return None
         return await self.parser.parse_html(html, url)
+
+
+    async def crawl(self, start_urls: list[str], max_pages: int = 100, 
+                    same_domain_only: bool = True, max_depth: int = 3,
+                    exclude_patterns: list[str] = None, 
+                    include_patterns: list[str] = None) -> dict:
+        base_domain = urlparse(start_urls[0]).netloc
+        start_time = time.time()
+        for url in start_urls:
+            self.visited_urls.add(url)
+            self.url_depths[url] = 0
+            self.queue.add_url(url)
+        while not self.queue.is_empty() and len(self.processed_urls) < max_pages:
+            url = await self.queue.get_next()
+            current_depth = self.url_depths.get(url, 0)
+            result = await self.fetch_and_parse(url)
+            if result is not None:
+                self.queue.mark_processed(url)
+                self.visited_urls.add(url)
+                self.processed_urls[url] = result
+                if current_depth < max_depth:
+                    for link in result['links']:
+                        if link not in self.visited_urls and self._should_crawl(
+                            link, base_domain, same_domain_only, exclude_patterns, include_patterns
+                        ):
+                            self.visited_urls.add(link)
+                            self.url_depths[link] = current_depth + 1
+                            self.queue.add_url(link)
+            else:
+                self.queue.mark_failed(url, "None")
+            stats = self.queue.get_stats()
+            elapsed = time.time() - start_time
+            speed = len(self.processed_urls) / elapsed if elapsed > 0 else 0
+            logger.info(f"Обработано: {stats['processed']} | В очереди: {stats['queue_len']} | Ошибок: {stats['errors']} | Глубина: {current_depth} | Скорость: {speed:.2f} стр/сек")
+
+        return self.processed_urls
+
+    def _should_crawl(self, url: str, base_domain: str, same_domain_only: bool, 
+                  exclude_patterns: list[str] = None, include_patterns: list[str] = None) -> bool:
+        if same_domain_only and urlparse(url).netloc != base_domain:
+            return False
+        if exclude_patterns:
+            if any(pattern in url for pattern in exclude_patterns):
+                return False
+        if include_patterns:
+            if not any(pattern in url for pattern in include_patterns):
+                return False
+        return True
+            
+        
