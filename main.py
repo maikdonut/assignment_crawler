@@ -61,8 +61,29 @@ async def demo_day3():
             print(f"Title: {data['metadata']['title']}")
             print(f"Ссылок: {len(data['links'])}")
 
+
+async def demo_day4():
+    async with AsyncCrawler(
+        max_concurrent=5,
+        timeout=15,
+        requests_per_second=2.0,
+        respect_robots=True,
+        min_delay=0.5,
+        user_agent="AsyncCrawler/1.0"
+    ) as crawler:
+        results = await crawler.crawl(
+            start_urls=["https://example.com"],
+            max_pages=5,
+            same_domain_only=False,
+            max_depth=1
+        )
+        print(f"\nОбработано страниц: {len(results)}")
+        for url, data in results.items():
+            print(f"\nURL: {url}")
+            print(f"Title: {data['metadata']['title']}")
+
 async def main():
-    day = sys.argv[1] if len(sys.argv) > 1 else "3"
+    day = sys.argv[1] if len(sys.argv) > 1 else "4"
     
     if day == "1":
         await demo_day1()
@@ -70,6 +91,8 @@ async def main():
         await demo_day2()
     elif day == "3":
         await demo_day3()
+    elif day == "4":
+        await demo_day4()
     else:
         print(f"День {day} не найден")
 

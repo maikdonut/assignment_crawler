@@ -7,13 +7,17 @@ from aiohttp.web_fileresponse import NOSENDFILE
 from crawler.parser import HTMLParser
 from crawler.queue import CrawlerQueue
 from crawler.semaphore import SemaphoreManager
+from crawler.rate_limiter import RateLimiter
+from crawler.robots import RobotsParser
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
 
 
 class AsyncCrawler:
-    def __init__(self, max_concurrent: int = 10, timeout: int = 5):
+    def __init__(self, max_concurrent: int = 10, timeout: int = 5,
+             requests_per_second: float = 1.0, respect_robots: bool = True,
+             min_delay: float = 0.5, max_retries:int = 3, user_agent: str = "AsyncCrawler/1.0"):
         self.session = None
         self.max_concurrent = max_concurrent
         self.visited_urls = set()
@@ -24,30 +28,60 @@ class AsyncCrawler:
         self.semaphore = SemaphoreManager(max_concurrent)
         self.timeout = aiohttp.ClientTimeout(total=timeout)
         self.parser = HTMLParser()
+        self.rate_limiter = RateLimiter(requests_per_second=requests_per_second)
+        self.robots_parser = RobotsParser()
+        self.respect_robots = respect_robots
+        self.user_agent = user_agent
+        self.max_retries = max_retries
 
     async def __aenter__(self):
-        self.session = aiohttp.ClientSession(timeout=self.timeout)
+        self.session = aiohttp.ClientSession(
+            timeout=self.timeout,
+            headers={"User-Agent": self.user_agent}
+        )
         return self
 
     async def __aexit__(self, exc_type, exc_val, exc_tb):
         await self.session.close()
 
     async def fetch_url(self, url: str) -> str | None:
-        async with self.semaphore.acquire(url):
-            try:
-                logger.info(f"Обработка url: {url}")
-                async with self.session.get(url) as response:
-                    logger.info(f"url: {url} успешно обработан")
-                    return await response.text()
-            except aiohttp.ClientResponseError as e:
-                logger.error(f"Ошибка при ответе сервера ({e}) на url: {url}")
+        domain = urlparse(url).netloc
+
+        if self.respect_robots:
+            await self.robots_parser.fetch_robots(f"https://{domain}")
+            if not self.robots_parser.can_fetch(url, self.user_agent):
+                logger.info(f"Заблокировано robots.txt: {url}")
                 return None
-            except aiohttp.ClientError as e:
-                logger.error(f"Сетевая ошибка при загрузке ({e}) url: {url}")
-                return None
-            except asyncio.TimeoutError:
-                logger.error(f"Превышено время ожидания выполнения url: {url}")
-                return None
+
+        await self.rate_limiter.acquire(domain)
+
+        retries = self.max_retries
+        while retries > 0:
+            retries -= 1
+            async with self.semaphore.acquire(url):
+                try:
+                    logger.info(f"Обработка url: {url}")
+                    async with self.session.get(url) as response:
+                        logger.info(f"url: {url} успешно обработан")
+                        return await response.text()
+                except aiohttp.ClientResponseError as e:
+                    logger.error(f"Ошибка при ответе сервера ({e}) на url: {url}")
+                    delay = 2 ** (self.max_retries - retries)
+                    logger.info(f"Повтор через {delay} сек...")
+                    await asyncio.sleep(delay)
+                except aiohttp.ClientError as e:
+                    logger.error(f"Сетевая ошибка при загрузке ({e}) url: {url}")
+                    delay = 2 ** (self.max_retries - retries)
+                    logger.info(f"Повтор через {delay} сек...")
+                    await asyncio.sleep(delay)
+                except asyncio.TimeoutError:
+                    logger.error(f"Превышено время ожидания выполнения url: {url}")
+                    delay = 2 ** (self.max_retries - retries)
+                    logger.info(f"Повтор через {delay} сек...")
+                    await asyncio.sleep(delay)
+
+        logger.error(f"Все попытки исчерпаны для url: {url}")
+        return None
 
     async def fetch_urls(self, urls: list[str]) -> dict[str, str]:
         logger.info("Обработка url страниц")
