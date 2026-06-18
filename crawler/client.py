@@ -10,6 +10,7 @@ from crawler.semaphore import SemaphoreManager
 from crawler.rate_limiter import RateLimiter
 from crawler.robots import RobotsParser
 from crawler.retry import RetryStrategy, TransientError, PermanentError, NetworkError
+from crawler.storage import DataStorage
 
 
 logging.basicConfig(level=logging.INFO)
@@ -19,7 +20,8 @@ logger = logging.getLogger(__name__)
 class AsyncCrawler:
     def __init__(self, max_concurrent: int = 10, timeout: int = 5,
              requests_per_second: float = 1.0, respect_robots: bool = True,
-             min_delay: float = 0.5, max_retries:int = 3, user_agent: str = "AsyncCrawler/1.0"):
+             min_delay: float = 0.5, max_retries:int = 3, user_agent: str = "AsyncCrawler/1.0",
+             storage: DataStorage = None):
         self.session = None
         self.max_concurrent = max_concurrent
         self.visited_urls = set()
@@ -36,6 +38,7 @@ class AsyncCrawler:
         self.user_agent = user_agent
         self.max_retries = max_retries
         self.retry_strategy = RetryStrategy()
+        self.storage = storage
 
     async def __aenter__(self):
         self.session = aiohttp.ClientSession(
@@ -47,25 +50,24 @@ class AsyncCrawler:
     async def __aexit__(self, exc_type, exc_val, exc_tb):
         await self.session.close()
 
-    async def _do_request(self, url: str) -> str:
+    async def _do_request(self, url: str) -> dict:
         async with self.semaphore.acquire(url):
-            try:
-                logger.info(f"Обработка url: {url}")
-                async with self.session.get(url) as response:
-                    if response.status in (429, 503):
-                        raise TransientError(f"HTTP {response.status}")
-                    if response.status in (403, 404):
-                        raise PermanentError(f"HTTP {response.status}")
-                    if response.status >= 500:
-                        raise TransientError(f"HTTP {response.status}")
-                    logger.info(f"url: {url} успешно обработан")
-                    return await response.text()
-            except aiohttp.ClientError as e:
-                raise NetworkError(str(e))
-            except asyncio.TimeoutError:
-                raise TransientError("Timeout")
+            logger.info(f"Обработка url: {url}")
+            async with self.session.get(url) as response:
+                if response.status in (429, 503):
+                    raise TransientError(f"HTTP {response.status}")
+                if response.status in (403, 404):
+                    raise PermanentError(f"HTTP {response.status}")
+                if response.status >= 500:
+                    raise TransientError(f"HTTP {response.status}")
+                logger.info(f"url: {url} успешно обработан")
+                return {
+                    "text": await response.text(),
+                    "status_code": response.status,
+                    "content_type": response.content_type
+                }
 
-    async def fetch_url(self, url: str) -> str | None:
+    async def fetch_url(self, url: str) -> dict | None:
         domain = urlparse(url).netloc
 
         if self.respect_robots:
@@ -96,10 +98,13 @@ class AsyncCrawler:
         return results
 
     async def fetch_and_parse(self, url: str) -> dict | None:
-        html = await self.fetch_url(url)
-        if html is None:
+        response = await self.fetch_url(url)
+        if response is None:
             return None
-        return await self.parser.parse_html(html, url)
+        result = await self.parser.parse_html(response["text"], url)
+        result["status_code"] = response["status_code"]
+        result["content_type"] = response["content_type"]
+        return result
 
 
     async def crawl(self, start_urls: list[str], max_pages: int = 100, 
@@ -120,6 +125,16 @@ class AsyncCrawler:
                 self.queue.mark_processed(url)
                 self.visited_urls.add(url)
                 self.processed_urls[url] = result
+                if self.storage:
+                    await self.storage.save({
+                        "url": url,
+                        "title": result["metadata"]["title"],
+                        "text": result["text"],
+                        "links": result["links"],
+                        "metadata": result["metadata"],
+                        "status_code": result.get("status_code"),
+                        "content_type": result.get("content_type")
+                    })
                 if current_depth < max_depth:
                     for link in result['links']:
                         if link not in self.visited_urls and self._should_crawl(

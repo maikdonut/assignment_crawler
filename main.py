@@ -109,8 +109,39 @@ async def demo_day5():
         print(f"Успешных повторов: {stats['retried_success']}")
 
 
+async def demo_day6():
+    import os
+    from crawler.storage import JSONStorage, CSVStorage, SQLiteStorage
+    
+    os.makedirs("data/output", exist_ok=True)
+    os.makedirs("data/db", exist_ok=True)
+    
+    urls = ["https://example.com"]
+    
+    for storage in [
+        JSONStorage("data/output/results.json"),
+        CSVStorage("data/output/results.csv"),
+        SQLiteStorage("data/db/crawler.db")
+    ]:
+        async with AsyncCrawler(
+            max_concurrent=5,
+            timeout=15,
+            requests_per_second=2.0,
+            respect_robots=False,
+            user_agent="AsyncCrawler/1.0",
+            storage=storage
+        ) as crawler:
+            await crawler.crawl(
+                start_urls=urls,
+                max_pages=5,
+                same_domain_only=False,
+                max_depth=1
+            )
+        await storage.close()
+        print(f"Сохранено в {type(storage).__name__}")
+
 async def main():
-    day = sys.argv[1] if len(sys.argv) > 1 else "5"
+    day = sys.argv[1] if len(sys.argv) > 1 else "6"
     
     if day == "1":
         await demo_day1()
@@ -122,6 +153,8 @@ async def main():
         await demo_day4()
     elif day == "5":
         await demo_day5()
+    elif day == "6":
+        await demo_day6()
     else:
         print(f"День {day} не найден")
 
