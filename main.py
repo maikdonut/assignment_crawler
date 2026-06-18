@@ -82,8 +82,35 @@ async def demo_day4():
             print(f"\nURL: {url}")
             print(f"Title: {data['metadata']['title']}")
 
+async def demo_day5():
+    async with AsyncCrawler(
+        max_concurrent=5,
+        timeout=15,
+        requests_per_second=2.0,
+        respect_robots=False,
+        user_agent="AsyncCrawler/1.0"
+    ) as crawler:
+        urls = [
+            "https://example.com",
+            "https://httpbin.org/status/404",
+            "https://httpbin.org/status/503",
+            "https://httpbin.org/delay/20",
+        ]
+        results = await crawler.fetch_urls(urls)
+        for url, result in results.items():
+            status = "OK" if result else "FAILED"
+            print(f"{status}: {url}")
+        
+        stats = crawler.retry_strategy.stats
+        print(f"\nСтатистика ошибок:")
+        print(f"Временные: {stats['transient']}")
+        print(f"Сетевые: {stats['network']}")
+        print(f"Постоянные: {stats['permanent']}")
+        print(f"Успешных повторов: {stats['retried_success']}")
+
+
 async def main():
-    day = sys.argv[1] if len(sys.argv) > 1 else "4"
+    day = sys.argv[1] if len(sys.argv) > 1 else "5"
     
     if day == "1":
         await demo_day1()
@@ -93,6 +120,8 @@ async def main():
         await demo_day3()
     elif day == "4":
         await demo_day4()
+    elif day == "5":
+        await demo_day5()
     else:
         print(f"День {day} не найден")
 
