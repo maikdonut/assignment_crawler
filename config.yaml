@@ -1,0 +1,24 @@
+crawler:
+  max_concurrent: 5
+  timeout: 15
+  requests_per_second: 2.0
+  respect_robots: true
+  min_delay: 0.5
+  max_retries: 3
+  user_agent: "AsyncCrawler/1.0"
+
+crawl:
+  start_urls:
+    - "https://example.com"
+  max_pages: 50
+  max_depth: 2
+  same_domain_only: false
+
+storage:
+  json: "data/output/results.json"
+  csv: "data/output/results.csv"
+  sqlite: "data/db/crawler.db"
+
+logging:
+  level: "INFO"
+  file: "logs/crawler.log"

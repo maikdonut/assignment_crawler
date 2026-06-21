@@ -1,27 +1,69 @@
 import asyncio
 import time
 import random
+import logging
+from collections import deque
+
+logger = logging.getLogger(__name__)
 
 
 class RateLimiter:
-    def __init__(self, requests_per_second: float = 1.0, per_domain: bool = True, jitter: float = 0.0):
+    """Ограничение скорости запросов с поддержкой per-domain лимитов и jitter."""
+
+    def __init__(
+        self,
+        requests_per_second: float = 1.0,
+        per_domain: bool = True,
+        jitter: float = 0.0,
+        min_delay: float = 0.0,
+    ):
         self.requests_per_second = requests_per_second
         self.per_domain = per_domain
-        self.last_request = {}   # domain -> timestamp
-        self.min_delay = 1.0 / requests_per_second
+        self.last_request: dict[str, float] = {}
+        self.base_delay = 1.0 / requests_per_second if requests_per_second > 0 else 0.0
+        self.min_delay = min_delay
         self.jitter = jitter
+        self.crawl_delays: dict[str, float] = {}
+        self._delays_history: deque = deque(maxlen=100)
+        self._request_count = 0
 
-    async def acquire(self, domain: str = None):
-        """
-        Ожидание разрешения на запрос
-        """
+    def set_crawl_delay(self, domain: str, delay: float) -> None:
+        """Установить задержку из robots.txt для конкретного домена."""
+        if delay > 0:
+            self.crawl_delays[domain] = delay
+
+    def _required_delay(self, domain: str | None) -> float:
+        crawl_delay = self.crawl_delays.get(domain or "", 0.0)
+        return max(self.base_delay, self.min_delay, crawl_delay)
+
+    async def acquire(self, domain: str | None = None) -> None:
+        """Ожидание разрешения на запрос. Учитывает rps, min_delay и crawl-delay."""
         key = domain if self.per_domain else "global"
-        now_time = time.time()
-        if key not in self.last_request:
-            self.last_request[key] = time.time()
-        request_time = self.last_request[key]
-        time_diff = now_time - request_time
-        if time_diff < self.min_delay:
-            sleep_time = self.min_delay - time_diff + random.uniform(0, self.jitter)
-            await asyncio.sleep(sleep_time)
+        now = time.time()
+        required = self._required_delay(domain)
+        sleep_time = 0.0
+
+        if key in self.last_request:
+            time_diff = now - self.last_request[key]
+            if time_diff < required:
+                sleep_time = required - time_diff
+                if self.jitter:
+                    sleep_time += random.uniform(0, self.jitter)
+                await asyncio.sleep(sleep_time)
+
         self.last_request[key] = time.time()
+        self._delays_history.append(sleep_time)
+        self._request_count += 1
+
+    def get_stats(self) -> dict:
+        """Статистика по rate limiter: число запросов, средняя задержка, домены."""
+        avg_delay = (
+            sum(self._delays_history) / len(self._delays_history)
+            if self._delays_history
+            else 0.0
+        )
+        return {
+            "requests": self._request_count,
+            "avg_delay": round(avg_delay, 3),
+            "tracked_domains": len(self.last_request),
+        }
