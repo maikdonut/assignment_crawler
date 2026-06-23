@@ -1,6 +1,7 @@
 import pytest
 from aioresponses import aioresponses
 from crawler.client import AsyncCrawler
+from crawler.storage import SQLiteStorage
 
 
 @pytest.fixture
@@ -14,8 +15,7 @@ async def test_fetch_url_success(crawler):
         with aioresponses() as m:
             m.get("https://example.com", status=200, body="<html><body>Hello</body></html>")
             result = await crawler.fetch_url("https://example.com")
-    assert result is not None
-    assert "Hello" in result["text"]
+    assert "Hello" in result
 
 
 @pytest.mark.asyncio
@@ -24,7 +24,7 @@ async def test_fetch_url_404(crawler):
         with aioresponses() as m:
             m.get("https://example.com/notfound", status=404)
             result = await crawler.fetch_url("https://example.com/notfound")
-    assert result is None
+    assert result == ""
 
 
 @pytest.mark.asyncio
@@ -35,7 +35,7 @@ async def test_fetch_url_503_retries(crawler):
             m.get("https://example.com", status=503)
             m.get("https://example.com", status=200, body="<html><body>OK</body></html>")
             result = await crawler.fetch_url("https://example.com")
-    assert result is not None
+    assert "OK" in result
 
 
 @pytest.mark.asyncio
@@ -46,8 +46,8 @@ async def test_fetch_urls_parallel(crawler):
             m.get("https://example.org", status=200, body="<html><title>Page 2</title></html>")
             results = await crawler.fetch_urls(["https://example.com", "https://example.org"])
     assert len(results) == 2
-    assert results["https://example.com"] is not None
-    assert results["https://example.org"] is not None
+    assert "Page 1" in results["https://example.com"]
+    assert "Page 2" in results["https://example.org"]
 
 
 @pytest.mark.asyncio
@@ -59,7 +59,7 @@ async def test_fetch_url_network_error(crawler):
             m.get("https://example.com", exception=ClientConnectionError())
             m.get("https://example.com", exception=ClientConnectionError())
             result = await crawler.fetch_url("https://example.com")
-    assert result is None
+    assert result == ""
 
 
 @pytest.mark.asyncio
@@ -78,8 +78,7 @@ async def test_fetch_url_timeout_retried():
             m.get("https://example.com", exception=asyncio.TimeoutError())
             m.get("https://example.com", status=200, body="<html><title>OK</title></html>")
             result = await crawler.fetch_url("https://example.com")
-    assert result is not None
-    assert "OK" in result["text"]
+    assert "OK" in result
     assert crawler.retry_strategy.stats["transient"] >= 2
 
 
@@ -98,7 +97,7 @@ async def test_fetch_url_network_error_classified():
             m.get("https://example.com", exception=ClientConnectionError())
             m.get("https://example.com", status=200, body="<html><title>OK</title></html>")
             result = await crawler.fetch_url("https://example.com")
-    assert result is not None
+    assert "OK" in result
     assert crawler.retry_strategy.stats["network"] >= 1
 
 
@@ -109,6 +108,19 @@ async def test_close_sets_session_to_none():
         assert crawler.session is not None
         assert not crawler.session.closed
     assert crawler.session is None
+
+
+@pytest.mark.asyncio
+async def test_close_closes_storage(tmp_path):
+    """close() закрывает подключённое хранилище."""
+    db_path = str(tmp_path / "test.db")
+    storage = SQLiteStorage(db_path)
+    crawler = AsyncCrawler(max_concurrent=2, respect_robots=False, storage=storage)
+    await crawler._open()
+    await storage.init_db()
+    assert storage.db is not None
+    await crawler.close()
+    assert storage.db is None
 
 
 @pytest.mark.asyncio

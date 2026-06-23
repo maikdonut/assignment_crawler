@@ -36,6 +36,7 @@ def parser():
 @pytest.mark.asyncio
 async def test_parse_valid_html(parser):
     result = await parser.parse_html(VALID_HTML, "https://example.com")
+    assert result["title"] == "Test Page"
     assert result["metadata"]["title"] == "Test Page"
     assert result["metadata"]["description"] == "Test description"
     assert result["metadata"]["keywords"] == "test, python"

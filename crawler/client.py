@@ -93,10 +93,12 @@ class AsyncCrawler:
             )
 
     async def close(self) -> None:
-        """Корректно закрыть HTTP-сессию."""
+        """Корректно закрыть HTTP-сессию и хранилище."""
         if self.session is not None and not self.session.closed:
             await self.session.close()
         self.session = None
+        if self.storage is not None:
+            await self.storage.close()
 
     async def _do_request(self, url: str) -> dict:
         """Один HTTP-запрос. Сетевые/HTTP ошибки маппятся в NetworkError/Transient/Permanent."""
@@ -133,7 +135,7 @@ class AsyncCrawler:
             except aiohttp.ClientError as e:
                 raise NetworkError(f"Client error: {e}") from e
 
-    async def fetch_url(self, url: str) -> dict | None:
+    async def _fetch_response(self, url: str) -> dict | None:
         """Загрузить одну страницу с rate limiting, robots.txt и retry."""
         if self.session is None:
             await self._open()
@@ -157,26 +159,31 @@ class AsyncCrawler:
             self._do_request, url, _retry_url=url
         )
 
-    async def fetch_urls(self, urls: list[str]) -> dict[str, dict | None]:
+    async def fetch_url(self, url: str) -> str:
+        """Загрузить одну страницу. Возвращает HTML-текст или пустую строку при ошибке."""
+        response = await self._fetch_response(url)
+        return response["text"] if response else ""
+
+    async def fetch_urls(self, urls: list[str]) -> dict[str, str]:
         """Параллельная загрузка списка URL."""
         logger.info(f"Параллельная загрузка {len(urls)} URL")
         responses = await asyncio.gather(
             *[self.fetch_url(url) for url in urls]
         )
-        success = sum(1 for r in responses if r is not None)
+        success = sum(1 for r in responses if r)
         logger.info(f"Успешно: {success}, ошибок: {len(responses) - success}")
         return {url: resp for url, resp in zip(urls, responses)}
 
-    async def fetch_urls_sequential(self, urls: list[str]) -> dict[str, dict | None]:
+    async def fetch_urls_sequential(self, urls: list[str]) -> dict[str, str]:
         """Последовательная загрузка (для сравнения с параллельной)."""
-        results: dict[str, dict | None] = {}
+        results: dict[str, str] = {}
         for url in urls:
             results[url] = await self.fetch_url(url)
         return results
 
     async def fetch_and_parse(self, url: str) -> dict | None:
-        """Загрузить и распарсить страницу. Результат содержит url, links, text, metadata, etc."""
-        response = await self.fetch_url(url)
+        """Загрузить и распарсить страницу. Результат содержит url, title, links, text, metadata, etc."""
+        response = await self._fetch_response(url)
         if response is None:
             return None
         result = await self.parser.parse_html(response["text"], url)
@@ -283,7 +290,7 @@ class AsyncCrawler:
                             try:
                                 await self.storage.save({
                                     "url": url,
-                                    "title": result.get("metadata", {}).get("title"),
+                                    "title": result.get("title"),
                                     "text": result.get("text", ""),
                                     "links": result.get("links", []),
                                     "metadata": result.get("metadata", {}),

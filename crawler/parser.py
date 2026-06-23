@@ -21,6 +21,7 @@ class HTMLParser:
         """
         result: dict = {
             "url": url,
+            "title": None,
             "links": [],
             "text": "",
             "metadata": {"title": None, "description": None, "keywords": None},
@@ -48,6 +49,7 @@ class HTMLParser:
                 result[key] = fn()
             except Exception as e:
                 logger.warning(f"Ошибка извлечения '{key}' из {url}: {e}")
+        result["title"] = result["metadata"].get("title")
         return result
 
     @staticmethod

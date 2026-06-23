@@ -1,3 +1,5 @@
+import asyncio
+
 import pytest
 import time
 from crawler.rate_limiter import RateLimiter
@@ -57,3 +59,13 @@ async def test_jitter_added():
     await limiter.acquire("example.com")
     elapsed = time.perf_counter() - start
     assert elapsed >= 0.4
+
+
+@pytest.mark.asyncio
+async def test_concurrent_acquire_same_domain():
+    """Параллельные acquire одного домена сериализуются и соблюдают задержку."""
+    limiter = RateLimiter(requests_per_second=5.0)
+    start = time.perf_counter()
+    await asyncio.gather(*[limiter.acquire("example.com") for _ in range(10)])
+    elapsed = time.perf_counter() - start
+    assert elapsed >= 9 * 0.2 * 0.9
